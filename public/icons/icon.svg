@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#020617"/>
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="#0f172a" stroke="#10b981" stroke-opacity="0.35" stroke-width="10"/>
+  <!-- Medical cross -->
+  <rect x="216" y="108" width="80" height="296" rx="20" fill="#10b981"/>
+  <rect x="108" y="216" width="296" height="80" rx="20" fill="#10b981"/>
+  <!-- Pulse line cutout -->
+  <polyline
+    points="126,256 188,256 218,196 258,316 294,230 324,256 386,256"
+    fill="none"
+    stroke="#020617"
+    stroke-width="20"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

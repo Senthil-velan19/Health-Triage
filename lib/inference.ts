@@ -175,84 +175,82 @@ function locateLungAnomaly(imageData: ImageData): BoundingBox {
  */
 export async function runInference(
   imageSrc: string,
-  patientId: string
-): Promise<InferenceResult> {
+  patientId: string,
+  engineMode: "onnx" | "simulation" = "onnx"
+): Promise<InferenceResult & { engineUsed: "ONNX (Local)" | "Client Simulation" }> {
   const { tensor, imageData } = await preprocessImage(imageSrc);
 
-  try {
-    const session = await getInferenceSession();
+  if (engineMode === "onnx") {
+    try {
+      const session = await getInferenceSession();
 
-    // The model input name for classification models in HF is usually 'pixel_values'
-    const inputNames = session.inputNames;
-    const inputName = inputNames[0] || "pixel_values";
+      // The model input name for classification models in HF is usually 'pixel_values'
+      const inputNames = session.inputNames;
+      const inputName = inputNames[0] || "pixel_values";
 
-    // Run inference
-    const feeds: Record<string, ort.Tensor> = {};
-    feeds[inputName] = tensor;
+      // Run inference
+      const feeds: Record<string, ort.Tensor> = {};
+      feeds[inputName] = tensor;
 
-    const outputMap = await session.run(feeds);
-    const outputNames = session.outputNames;
-    const outputTensor = outputMap[outputNames[0]];
+      const outputMap = await session.run(feeds);
+      const outputNames = session.outputNames;
+      const outputTensor = outputMap[outputNames[0]];
 
-    if (!outputTensor) {
-      throw new Error("Model execution yielded no output tensor.");
+      if (!outputTensor) {
+        throw new Error("Model execution yielded no output tensor.");
+      }
+
+      // Process output logits
+      const logits = outputTensor.data as Float32Array; // [logit_Normal, logit_Pneumonia]
+      if (logits.length < 2) {
+        throw new Error("Output tensor length must be at least 2 for binary classification.");
+      }
+
+      // Apply Softmax normalization
+      const maxLogit = Math.max(logits[0], logits[1]);
+      const expNormal = Math.exp(logits[0] - maxLogit);
+      const expPneu = Math.exp(logits[1] - maxLogit);
+      const sum = expNormal + expPneu;
+
+      const pNormal = expNormal / sum;
+      const pPneu = expPneu / sum;
+
+      const label: "Normal" | "Pneumonia" = pPneu > pNormal ? "Pneumonia" : "Normal";
+      const confidence = pPneu > pNormal ? pPneu : pNormal;
+
+      let boundingBox: BoundingBox | null = null;
+      if (label === "Pneumonia") {
+        boundingBox = locateLungAnomaly(imageData);
+      }
+
+      return {
+        patientId,
+        label,
+        confidence,
+        boundingBox,
+        engineUsed: "ONNX (Local)",
+      };
+    } catch (err) {
+      console.warn("Using simulation fallback because of:", (err as Error).message);
     }
-
-    // Process output logits
-    const logits = outputTensor.data as Float32Array; // [logit_Normal, logit_Pneumonia]
-    if (logits.length < 2) {
-      throw new Error("Output tensor length must be at least 2 for binary classification.");
-    }
-
-    // Apply Softmax normalization
-    const maxLogit = Math.max(logits[0], logits[1]);
-    const expNormal = Math.exp(logits[0] - maxLogit);
-    const expPneu = Math.exp(logits[1] - maxLogit);
-    const sum = expNormal + expPneu;
-
-    const pNormal = expNormal / sum;
-    const pPneu = expPneu / sum;
-
-    const label: "Normal" | "Pneumonia" = pPneu > pNormal ? "Pneumonia" : "Normal";
-    const confidence = pPneu > pNormal ? pPneu : pNormal;
-
-    let boundingBox: BoundingBox | null = null;
-    if (label === "Pneumonia") {
-      boundingBox = locateLungAnomaly(imageData);
-    }
-
-    return {
-      patientId,
-      label,
-      confidence,
-      boundingBox,
-    };
-  } catch (err) {
-    console.warn("Using simulation fallback because of:", (err as Error).message);
-
-    // High-fidelity fallback logic
-    // Analyze the image brightness variance/structure. If there's high-brightness regions
-    // in the lung areas, we mock-detect Pneumonia; otherwise Normal.
-    const boundingBox = locateLungAnomaly(imageData);
-    
-    // We compute average lung opacity to decide if it's normal or anomaly in the simulation
-    const lungCenterBrightness = getAverageBrightnessOfBox(imageData, boundingBox);
-    
-    // If the lung region is particularly bright (X-ray opacities are bright), classify as Pneumonia
-    // Chest X-ray lung fields are dark; high consolidation creates bright opacities (> 100 in scale 0-255)
-    const label: "Pneumonia" | "Normal" = lungCenterBrightness > 115 ? "Pneumonia" : "Normal";
-    // Scale confidence based on brightness density, clamp between 65% and 98%
-    const confidence = label === "Pneumonia" 
-      ? Math.min(0.98, Math.max(0.65, 0.5 + lungCenterBrightness / 300))
-      : Math.min(0.99, Math.max(0.70, 1.0 - lungCenterBrightness / 400));
-
-    return {
-      patientId,
-      label,
-      confidence,
-      boundingBox: label === "Pneumonia" ? boundingBox : null,
-    };
   }
+
+  // High-fidelity fallback / simulation logic
+  const boundingBox = locateLungAnomaly(imageData);
+  const lungCenterBrightness = getAverageBrightnessOfBox(imageData, boundingBox);
+
+  const label: "Pneumonia" | "Normal" = lungCenterBrightness > 115 ? "Pneumonia" : "Normal";
+  const confidence = label === "Pneumonia"
+    ? Math.min(0.98, Math.max(0.65, 0.5 + lungCenterBrightness / 300))
+    : Math.min(0.99, Math.max(0.70, 1.0 - lungCenterBrightness / 400));
+
+  return {
+    patientId,
+    label,
+    confidence,
+    boundingBox: label === "Pneumonia" ? boundingBox : null,
+    engineUsed: "Client Simulation",
+  };
 }
 
 /**

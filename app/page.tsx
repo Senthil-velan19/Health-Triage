@@ -1,1048 +1,721 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
-  Upload,
-  Activity,
-  Signal,
-  Wifi,
-  WifiOff,
-  AlertTriangle,
-  CheckCircle2,
-  Loader2,
-  Send,
-  Copy,
-  Check,
-  FileText,
+  PlusSquare,
   RefreshCw,
-  Info,
-  Layers,
-  TrendingDown,
-  Globe,
-  Database,
-  Trash2,
-  Volume2
+  Clock,
+  Settings,
+  ArrowLeft,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
-import { compressInference, InferenceResult } from "@/lib/securePayload";
-import { runInference } from "@/lib/inference";
+import { AppSidebar, NavTab } from "@/components/AppSidebar";
+import { TopStatusBar } from "@/components/TopStatusBar";
+import { BottomWavesBackdrop } from "@/components/MedicalIcons";
+import { HomeView } from "@/components/views/HomeView";
+import { NewTriageView, TriageDraft } from "@/components/views/NewTriageView";
+import { TriageResultView } from "@/components/views/TriageResultView";
+import { QueueSyncView } from "@/components/views/QueueSyncView";
+import { HistoryView } from "@/components/views/HistoryView";
+import { SettingsView } from "@/components/views/SettingsView";
+import { PacketInspectorModal } from "@/components/PacketInspectorModal";
 import { useTranslation } from "@/lib/i18n";
+import { useSettings, AutoDeleteWindow } from "@/lib/settingsStore";
+import { usePwaStatus } from "@/lib/usePwaStatus";
+import { runInference } from "@/lib/inference";
+import { compressInference } from "@/lib/securePayload";
 import {
-  QueuedPayload,
-  queuePayload,
-  getQueuedPayloads,
-  clearQueue,
-  startQueueSync
-} from "@/lib/offlineQueue";
+  speakTriageDiagnosis,
+  unlockSpeechSynthesis,
+  stopVoiceAlert,
+} from "@/lib/voiceAlert";
+import {
+  TriageRecord,
+  ensureSeededRecords,
+  getAllRecords,
+  putRecord,
+  deleteRecord,
+  transmitRecord,
+  buildClinicalFindings,
+  encryptLocally,
+  pruneExpiredSyncedRecords,
+} from "@/lib/triageStore";
 
-// Helper to generate a random Patient ID
-const generatePatientId = () => {
-  return `PID-${Math.floor(10000 + Math.random() * 90000)}`;
-};
-
-/**
- * Generates a synthetic Chest X-ray image using HTML5 Canvas.
- * This ensures the application works offline and comes preloaded with test samples
- * that are fully processed by our inference preprocessor.
- */
-function drawSampleXray(type: "normal" | "pneumonia"): string {
-  if (typeof window === "undefined") return "";
-
-  const canvas = document.createElement("canvas");
-  canvas.width = 400;
-  canvas.height = 400;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
-
-  // 1. Dark background representing raw lung cavity
-  ctx.fillStyle = "#0c0d12";
-  ctx.fillRect(0, 0, 400, 400);
-
-  // 2. Thoracic spine column (midline vertical bone density)
-  const spineGrad = ctx.createLinearGradient(200, 0, 200, 400);
-  spineGrad.addColorStop(0, "#12141a");
-  spineGrad.addColorStop(0.5, "#303644");
-  spineGrad.addColorStop(1, "#12141a");
-  ctx.fillStyle = spineGrad;
-  ctx.fillRect(192, 10, 16, 380);
-
-  // 3. Clavicles (collar bones)
-  ctx.strokeStyle = "#434b5e";
-  ctx.lineWidth = 10;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(80, 50);
-  ctx.quadraticCurveTo(150, 75, 190, 75);
-  ctx.moveTo(320, 50);
-  ctx.quadraticCurveTo(250, 75, 210, 75);
-  ctx.stroke();
-
-  // 4. Lungs lobes (dark air cavities)
-  ctx.fillStyle = "#07080a";
-  // Left Lung
-  ctx.beginPath();
-  ctx.moveTo(90, 80);
-  ctx.bezierCurveTo(140, 70, 180, 100, 180, 290);
-  ctx.bezierCurveTo(180, 320, 115, 320, 85, 290);
-  ctx.bezierCurveTo(55, 230, 55, 120, 90, 80);
-  ctx.fill();
-
-  // Right Lung
-  ctx.beginPath();
-  ctx.moveTo(310, 80);
-  ctx.bezierCurveTo(260, 70, 220, 100, 220, 290);
-  ctx.bezierCurveTo(220, 320, 285, 320, 315, 290);
-  ctx.bezierCurveTo(345, 230, 345, 120, 310, 80);
-  ctx.fill();
-
-  // 5. Rib cage outlines (semi-translucent arching bones)
-  ctx.strokeStyle = "rgba(67, 75, 94, 0.4)";
-  ctx.lineWidth = 5;
-  for (let i = 0; i < 7; i++) {
-    const y = 95 + i * 35;
-    // Left Ribs
-    ctx.beginPath();
-    ctx.arc(100, y, 90, Math.PI * 1.15, Math.PI * 1.85);
-    ctx.stroke();
-    // Right Ribs
-    ctx.beginPath();
-    ctx.arc(300, y, 90, Math.PI * 1.15, Math.PI * 1.85);
-    ctx.stroke();
-  }
-
-  // 6. Cardiac silhouette (heart shadow in lower-left-center chest)
-  ctx.fillStyle = "#1b1e26";
-  ctx.beginPath();
-  ctx.moveTo(175, 210);
-  ctx.bezierCurveTo(175, 280, 130, 310, 205, 310);
-  ctx.bezierCurveTo(235, 310, 230, 260, 200, 210);
-  ctx.closePath();
-  ctx.fill();
-
-  // 7. Diaphragm dome structure (bottom boundary)
-  ctx.fillStyle = "#1e222c";
-  ctx.beginPath();
-  ctx.moveTo(30, 400);
-  ctx.quadraticCurveTo(110, 310, 195, 320);
-  ctx.quadraticCurveTo(280, 310, 370, 400);
-  ctx.closePath();
-  ctx.fill();
-
-  // 8. If Pneumonia, inject focal consolidated opacities (white infiltrate clouds)
-  if (type === "pneumonia") {
-    // Primary consolidation in right lower lung field
-    const pneuGrad1 = ctx.createRadialGradient(280, 240, 5, 280, 240, 50);
-    pneuGrad1.addColorStop(0, "rgba(240, 245, 255, 0.8)");
-    pneuGrad1.addColorStop(0.3, "rgba(220, 230, 250, 0.5)");
-    pneuGrad1.addColorStop(0.7, "rgba(200, 210, 240, 0.2)");
-    pneuGrad1.addColorStop(1, "rgba(200, 210, 240, 0)");
-    ctx.fillStyle = pneuGrad1;
-    ctx.beginPath();
-    ctx.arc(280, 240, 50, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Secondary smaller consolidation in left middle lung field
-    const pneuGrad2 = ctx.createRadialGradient(110, 200, 2, 110, 200, 30);
-    pneuGrad2.addColorStop(0, "rgba(240, 245, 255, 0.55)");
-    pneuGrad2.addColorStop(0.4, "rgba(220, 230, 250, 0.3)");
-    pneuGrad2.addColorStop(1, "rgba(200, 210, 240, 0)");
-    ctx.fillStyle = pneuGrad2;
-    ctx.beginPath();
-    ctx.arc(110, 200, 30, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  return canvas.toDataURL("image/png");
+function createDefaultDraft(): TriageDraft {
+  return {
+    patientId: `PID-${Math.floor(10000 + Math.random() * 90000)}`,
+    age: "32",
+    gender: "Male",
+    imageSrc: null,
+    fileName: null,
+  };
 }
 
-export default function EdgeTriageDashboard() {
-  const { locale, setLocale, t } = useTranslation();
+export default function EdgeTriageApp() {
+  const { locale, t } = useTranslation();
+  const { settings, updateSetting } = useSettings();
+  const pwaStatus = usePwaStatus();
 
-  // Patient Details
-  const [patientId, setPatientId] = useState("");
-  
-  // Image states
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
-  
-  // Inference states
-  const [isInferenceRunning, setIsInferenceRunning] = useState(false);
-  const [inferenceResult, setInferenceResult] = useState<InferenceResult | null>(null);
-  const [inferenceTime, setInferenceTime] = useState<number | null>(null);
-  const [modelType, setModelType] = useState<"ONNX-WebAssembly" | "Client-Simulation">("Client-Simulation");
+  // Navigation state
+  const [activeTab, setActiveTab] = useState<NavTab>("home");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Compression states
-  const [compressedPacket, setCompressedPacket] = useState<string>("");
-  const [isCopied, setIsCopied] = useState(false);
+  // Triage workflow state
+  const [draft, setDraft] = useState<TriageDraft>({
+    patientId: "PID-62942",
+    age: "32",
+    gender: "Male",
+    imageSrc: null,
+    fileName: null,
+  });
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [activeResult, setActiveResult] = useState<TriageRecord | null>(null);
+  const [resultIsSaved, setResultIsSaved] = useState(false);
+  const [resultReturnTab, setResultReturnTab] = useState<NavTab>("new-triage");
 
-  // Network Simulation states
-  const [isOnline, setIsOnline] = useState(true); // Toggle to simulate GSM cell signal availability
-  const [isTransmitting, setIsTransmitting] = useState(false);
-  const [transmissionLogs, setTransmissionLogs] = useState<string[]>([]);
-  const [transmissionSuccess, setTransmissionSuccess] = useState<boolean | null>(null);
-  const [serverMessageId, setServerMessageId] = useState<string | null>(null);
+  // Records & sync state
+  const [records, setRecords] = useState<TriageRecord[]>([]);
+  const [recordsLoaded, setRecordsLoaded] = useState(false);
+  const [isSyncingAll, setIsSyncingAll] = useState(false);
+  const [browserOnline, setBrowserOnline] = useState(true);
+  const [nextRetryInSec, setNextRetryInSec] = useState<number | null>(null);
+  const [inspectedRecord, setInspectedRecord] = useState<TriageRecord | null>(
+    null
+  );
 
-  // Offline Queue State
-  const [offlineQueue, setOfflineQueue] = useState<QueuedPayload[]>([]);
+  // Concurrency & backoff refs for automatic background sync
+  const syncInFlightRef = useRef(false);
+  const retryAttemptsRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const prevNetworkAvailableRef = useRef<boolean | null>(null);
+  const isNetworkAvailable = browserOnline && settings.gsmEnabled;
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const logContainerRef = useRef<HTMLDivElement>(null);
+  // Subtle toast notification
+  const [toast, setToast] = useState<{
+    type: "success" | "info";
+    message: string;
+  } | null>(null);
 
-  // Initialize with dummy patient ID on mount and load initial Offline Queue
-  useEffect(() => {
-    setPatientId(generatePatientId());
-    getQueuedPayloads().then(setOfflineQueue).catch(console.error);
+  const showToast = useCallback(
+    (message: string, type: "success" | "info" = "success") => {
+      setToast({ message, type });
+      setTimeout(() => {
+        setToast((prev) => (prev?.message === message ? null : prev));
+      }, 3200);
+    },
+    []
+  );
+
+  const clearRetryTimers = useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (countdownTimerRef.current) {
+      clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setNextRetryInSec(null);
   }, []);
 
-  // Auto-scroll transmission logs
-  useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+  const registerSwBackgroundSync = useCallback(async () => {
+    try {
+      if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+      const reg = (await navigator.serviceWorker.ready) as ServiceWorkerRegistration & {
+        sync?: { register: (tag: string) => Promise<void> };
+      };
+      if (reg.sync) {
+        await reg.sync.register("edgetriage-auto-sync");
+      }
+    } catch {
+      // Background Sync API not supported in this browser; foreground auto-sync still handles it
     }
-  }, [transmissionLogs]);
+  }, []);
 
-  // Background Sync Queue Polling
+  // Load seeded + persisted IndexedDB records on mount
   useEffect(() => {
-    const checkConnection = () => {
-      return isOnline && (typeof navigator !== "undefined" ? navigator.onLine : true);
+    ensureSeededRecords()
+      .then((items) => {
+        setRecords(items);
+        setRecordsLoaded(true);
+      })
+      .catch((err) => {
+        console.error("Failed to initialize clinical DB:", err);
+        setRecordsLoaded(true);
+      });
+  }, []);
+
+  // Track real browser online/offline state and listen for SW background sync completion
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setBrowserOnline(navigator.onLine);
+
+    const onOnline = () => {
+      setBrowserOnline(true);
+      retryAttemptsRef.current = 0;
     };
 
-    const cleanup = startQueueSync(
-      async (packet) => {
-        try {
-          const response = await fetch("/api/transmit", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ packet }),
-          });
-          const data = await response.json();
-          if (response.ok) {
-            return { success: true, logs: data.logs || [] };
-          }
-          return { success: false, logs: data.logs || [] };
-        } catch (err) {
-          return { success: false, logs: [(err as Error).toString()] };
-        }
-      },
-      checkConnection,
-      (updatedQueue) => {
-        setOfflineQueue(updatedQueue);
+    const onOffline = () => {
+      setBrowserOnline(false);
+      clearRetryTimers();
+      showToast(
+        "Network offline — pending packets will sync automatically when connected.",
+        "info"
+      );
+    };
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === "SW_SYNC_COMPLETE") {
+        getAllRecords().then((items) => setRecords(items));
+        showToast(
+          `Background sync completed: ${event.data.syncedCount} packet(s) delivered.`
+        );
       }
-    );
+    };
 
-    return cleanup;
-  }, [isOnline]);
-
-  // Hook into Web Speech API to speak clinical result
-  const speakTriageResult = (result: InferenceResult) => {
-    if (typeof window === "undefined" || !window.speechSynthesis) return;
-
-    // Interrupt any ongoing speech synthesis
-    window.speechSynthesis.cancel();
-
-    const textToSpeak = result.label === "Pneumonia"
-      ? t("ttsAlertPneumonia")
-      : t("ttsAlertNormal");
-
-    const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    const voiceLang = locale === "en" ? "en-US" : "ta-IN";
-    utterance.lang = voiceLang;
-
-    // Adjust rate slightly for medical announcements in clinical settings
-    utterance.rate = 0.95;
-
-    // Try finding specific voice matching the language code
-    const voices = window.speechSynthesis.getVoices();
-    const voice = voices.find(v => v.lang.startsWith(voiceLang) || v.lang.includes(voiceLang.replace("-", "_")));
-    if (voice) {
-      utterance.voice = voice;
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", onSwMessage);
     }
 
-    window.speechSynthesis.speak(utterance);
-  };
-
-  // Handle local file uploads
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setSelectedImage(event.target.result as string);
-          setInferenceResult(null);
-          setInferenceTime(null);
-          setCompressedPacket("");
-          setTransmissionSuccess(null);
-          setServerMessageId(null);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  // Drag and Drop support
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          setSelectedImage(event.target.result as string);
-          setInferenceResult(null);
-          setInferenceTime(null);
-          setCompressedPacket("");
-          setTransmissionSuccess(null);
-          setServerMessageId(null);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  // Load pre-generated local samples
-  const loadSample = (type: "normal" | "pneumonia") => {
-    const dataUrl = drawSampleXray(type);
-    setSelectedImage(dataUrl);
-    setInferenceResult(null);
-    setInferenceTime(null);
-    setCompressedPacket("");
-    setTransmissionSuccess(null);
-    setServerMessageId(null);
-  };
-
-  // Run local ML inference
-  const triggerInference = async () => {
-    if (!selectedImage) return;
-
-    setIsInferenceRunning(true);
-    const start = Date.now();
-
-    try {
-      // Determine if ONNX runtime is available in public directory
-      let detectedModel: typeof modelType = "Client-Simulation";
-      try {
-        const res = await fetch("/model_quantized.onnx", { method: "HEAD" });
-        if (res.ok) {
-          detectedModel = "ONNX-WebAssembly";
-        }
-      } catch (err) {
-        console.log("Unable to query ONNX model, running simulation fallback", err);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", onSwMessage);
       }
-      setModelType(detectedModel);
+      clearRetryTimers();
+    };
+  }, [clearRetryTimers, showToast]);
 
-      // Run inference (onnx runtime WebAssembly or simulated high-fidelity pixel analyzer)
-      const result = await runInference(selectedImage, patientId);
-      
-      const duration = Date.now() - start;
-      setInferenceTime(duration);
-      setInferenceResult(result);
+  const refreshRecords = useCallback(async () => {
+    const latest = await getAllRecords();
+    setRecords(latest);
+  }, []);
 
-      // Compress output to secure hashed SMS packet
-      const packet = await compressInference(result);
-      setCompressedPacket(packet);
-
-      // Speak diagnostic result (accessibility TTS feedback)
-      speakTriageResult(result);
-    } catch (err) {
-      console.error("Inference execution failed:", err);
-    } finally {
-      setIsInferenceRunning(false);
-    }
+  const handleSelectTab = (tab: NavTab) => {
+    stopVoiceAlert();
+    setActiveResult(null);
+    setActiveTab(tab);
   };
 
-  // Transmit data to simulated SMS Gateway
-  const handleTransmit = async () => {
-    if (!compressedPacket) return;
-
-    setIsTransmitting(true);
-    setTransmissionSuccess(null);
-    setServerMessageId(null);
-    setTransmissionLogs([
-      `Initializing SMS Transmitter...`,
-      `Secure SHA-256 Hashed Payload: ${compressedPacket}`,
-      `Payload size: ${compressedPacket.length} bytes.`
-    ]);
-
-    // Check online status (both simulation and browser offline status)
-    const isCurrentlyOnline = isOnline && (typeof navigator !== "undefined" ? navigator.onLine : true);
-
-    if (!isCurrentlyOnline) {
-      // Queue offline behavior in IndexedDB
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      
-      setTransmissionLogs((prev) => [
-        ...prev,
-        "Carrier Connection Status: NO SIGNAL.",
-        "Error: Unable to connect to GSM cell tower.",
-        "System: Intercepted packet and queued locally in IndexedDB for store-and-forward transmission."
-      ]);
-
-      try {
-        await queuePayload(compressedPacket, patientId);
-        const updated = await getQueuedPayloads();
-        setOfflineQueue(updated);
-      } catch (err) {
-        console.error("Failed to write to IndexedDB Offline Queue:", err);
-      }
-
-      setTransmissionSuccess(false);
-      setIsTransmitting(false);
+  // Step 1 -> Run on-device AI analysis
+  const handleRunAnalysis = async () => {
+    setAnalysisError(null);
+    if (!draft.patientId.trim()) {
+      setAnalysisError("Please enter a valid Patient ID before running AI analysis.");
+      return;
+    }
+    if (!draft.imageSrc) {
+      setAnalysisError(
+        "Please upload a Chest X-Ray image (or click a sample below the dropzone)."
+      );
       return;
     }
 
-    setTransmissionLogs((prev) => [
-      ...prev,
-      "Carrier Status: Connected (2G EDGE).",
-      "Dialing local uplink station...",
-      "Sending packet via HTTP SMS Gateway route `/api/transmit`..."
-    ]);
+    // Unlock Chromium/Edge SpeechSynthesis synchronously inside the user click gesture
+    if (settings.voiceAlertsEnabled) {
+      unlockSpeechSynthesis();
+    }
 
+    setIsAnalyzing(true);
     try {
-      const response = await fetch("/api/transmit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packet: compressedPacket }),
+      const inference = await runInference(
+        draft.imageSrc,
+        draft.patientId.trim(),
+        settings.inferenceEngine
+      );
+
+      // Compute <140-byte tamper-proof SMS packet
+      const packet = await compressInference({
+        patientId: inference.patientId,
+        label: inference.label,
+        confidence: inference.confidence,
+        boundingBox: inference.boundingBox,
       });
 
-      const data = await response.json();
+      const clinical = buildClinicalFindings(
+        inference.label,
+        inference.boundingBox
+      );
 
-      if (response.ok) {
-        setTransmissionLogs((prev) => [
-          ...prev,
-          ...data.logs,
-          `Gateway Status: DELIVERED. Message ID: ${data.gatewayMessageId}`,
-          `Total Transmission Latency: ${data.totalDurationMs}ms (including retries)`
-        ]);
-        setTransmissionSuccess(true);
-        setServerMessageId(data.gatewayMessageId);
-      } else {
-        setTransmissionLogs((prev) => [
-          ...prev,
-          ...(data.logs || []),
-          `Carrier Error: ${data.error || "Uplink handshake failed."}`,
-          `Link Status: Transmission failed after ${data.networkAttempts || 0} attempts.`,
-          "System: Packet queued locally in IndexedDB for store-and-forward transmission."
-        ]);
+      const encryptedBlob = settings.patientDataEncryption
+        ? await encryptLocally(
+            JSON.stringify({
+              patientId: inference.patientId,
+              age: draft.age,
+              gender: draft.gender,
+              packet,
+            })
+          )
+        : undefined;
 
-        // Queue on gateway failure
-        try {
-          await queuePayload(compressedPacket, patientId);
-          const updated = await getQueuedPayloads();
-          setOfflineQueue(updated);
-        } catch (err) {
-          console.error("Failed to queue payload:", err);
-        }
+      const parsedAge = draft.age ? parseInt(draft.age, 10) : null;
+      const newRecord: TriageRecord = {
+        id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        patientId: inference.patientId,
+        age: Number.isNaN(parsedAge) ? null : parsedAge,
+        gender: draft.gender,
+        label: inference.label,
+        confidence: inference.confidence,
+        boundingBox: inference.boundingBox,
+        findings: clinical.findings,
+        recommendation: clinical.recommendation,
+        packet,
+        encryptedBlob,
+        imageDataUrl: draft.imageSrc,
+        createdAt: Date.now(),
+        status: "pending",
+        attempts: 0,
+      };
 
-        setTransmissionSuccess(false);
+      setActiveResult(newRecord);
+      setResultIsSaved(false);
+      setResultReturnTab("new-triage");
+
+      // Automatically announce Normal vs Pneumonia detection as Triage Result opens
+      if (settings.voiceAlertsEnabled) {
+        setTimeout(() => {
+          speakTriageDiagnosis(inference.label, inference.confidence, locale);
+        }, 120);
       }
     } catch (err) {
-      setTransmissionLogs((prev) => [
-        ...prev,
-        "Network Link Error: Failed to fetch API route. Check server connectivity.",
-        (err as Error).toString(),
-        "System: Packet queued locally in IndexedDB for store-and-forward transmission."
-      ]);
+      setAnalysisError(
+        `AI analysis failed: ${(err as Error).message || "Unexpected error"}`
+      );
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
 
-      // Queue on network failure
-      try {
-        await queuePayload(compressedPacket, patientId);
-        const updated = await getQueuedPayloads();
-        setOfflineQueue(updated);
-      } catch (err) {
-        console.error("Failed to queue payload:", err);
+  // Save analyzed result into IndexedDB Queue & navigate to Queue & Sync
+  const handleSaveAndQueue = async () => {
+    if (!activeResult) return;
+    if (!resultIsSaved) {
+      await putRecord(activeResult);
+      await refreshRecords();
+      setResultIsSaved(true);
+      await registerSwBackgroundSync();
+      showToast(
+        isNetworkAvailable && settings.autoSyncEnabled
+          ? `${activeResult.patientId} queued — auto-syncing to central server...`
+          : `${activeResult.patientId} saved offline — will auto-sync when network returns.`
+      );
+    }
+    setActiveResult(null);
+    setActiveTab("queue");
+  };
+
+  const handleAnalyzeAnother = () => {
+    setActiveResult(null);
+    setDraft(createDefaultDraft());
+    setAnalysisError(null);
+    setActiveTab("new-triage");
+  };
+
+  // Sync a single record via POST /api/transmit
+  const handleSyncSingle = async (record: TriageRecord) => {
+    if (!browserOnline) {
+      await registerSwBackgroundSync();
+      showToast(
+        "Device is offline — packet will auto-sync as soon as network returns.",
+        "info"
+      );
+      return;
+    }
+    if (!settings.gsmEnabled) {
+      showToast(
+        "GSM / Internet is paused. Toggle it ON in Settings or the top bar to transmit.",
+        "info"
+      );
+      return;
+    }
+
+    setRecords((prev) =>
+      prev.map((r) => (r.id === record.id ? { ...r, status: "syncing" } : r))
+    );
+    const updated = await transmitRecord(record);
+    await refreshRecords();
+
+    if (updated.status === "synced") {
+      showToast(
+        `${updated.patientId} synced (${updated.packet.length} bytes • ${updated.gatewayMessageId}).`
+      );
+    } else {
+      showToast(
+        `${updated.patientId} timed out on 2G link — auto-retry scheduled.`,
+        "info"
+      );
+    }
+  };
+
+  // Sync all pending records sequentially (concurrency-safe, FIFO chronological order)
+  const runSyncFlush = useCallback(
+    async (reason: "manual" | "auto" = "manual") => {
+      if (syncInFlightRef.current) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+      const allCurrent = await getAllRecords();
+      const pending = allCurrent
+        .filter((r) => r.status !== "synced")
+        .sort((a, b) => a.createdAt - b.createdAt);
+
+      if (pending.length === 0) {
+        clearRetryTimers();
+        retryAttemptsRef.current = 0;
+        return;
       }
 
-      setTransmissionSuccess(false);
-    } finally {
-      setIsTransmitting(false);
+      syncInFlightRef.current = true;
+      clearRetryTimers();
+      setIsSyncingAll(true);
+
+      let successCount = 0;
+      let failCount = 0;
+
+      try {
+        for (const rec of pending) {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            failCount += pending.length - successCount - failCount;
+            break;
+          }
+          setRecords((prev) =>
+            prev.map((r) =>
+              r.id === rec.id ? { ...r, status: "syncing" } : r
+            )
+          );
+          const updated = await transmitRecord(rec);
+          await refreshRecords();
+          if (updated.status === "synced") successCount++;
+          else failCount++;
+        }
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncingAll(false);
+      }
+
+      if (failCount === 0 && successCount > 0) {
+        retryAttemptsRef.current = 0;
+        showToast(
+          reason === "auto"
+            ? `Auto-synced ${successCount} triage packet(s) to central server.`
+            : `Synced ${successCount} triage packet(s) to central server.`
+        );
+      } else if (failCount > 0) {
+        // Schedule automatic exponential backoff retry while online
+        if (
+          settings.autoSyncEnabled &&
+          settings.gsmEnabled &&
+          typeof navigator !== "undefined" &&
+          navigator.onLine
+        ) {
+          const delaySec = Math.min(
+            30,
+            5 * Math.pow(2, retryAttemptsRef.current)
+          );
+          retryAttemptsRef.current += 1;
+          setNextRetryInSec(delaySec);
+
+          countdownTimerRef.current = setInterval(() => {
+            setNextRetryInSec((prev) => (prev !== null && prev > 1 ? prev - 1 : null));
+          }, 1000);
+
+          retryTimerRef.current = setTimeout(() => {
+            clearRetryTimers();
+            runSyncFlush("auto");
+          }, delaySec * 1000);
+
+          showToast(
+            successCount > 0
+              ? `Auto-synced ${successCount}; ${failCount} timed out on 2G — retrying in ${delaySec}s.`
+              : `2G timeout on ${failCount} packet(s) — auto-retrying in ${delaySec}s.`,
+            "info"
+          );
+        } else {
+          showToast(
+            `Synced ${successCount}, ${failCount} still pending (will auto-sync when connected).`,
+            "info"
+          );
+        }
+      }
+    },
+    [
+      clearRetryTimers,
+      refreshRecords,
+      settings.autoSyncEnabled,
+      settings.gsmEnabled,
+      showToast,
+    ]
+  );
+
+  const handleSyncAll = useCallback(() => {
+    retryAttemptsRef.current = 0;
+    runSyncFlush("manual");
+  }, [runSyncFlush]);
+
+  // Automatic Sync Trigger: fires whenever network becomes available or new pending items exist while online
+  const pendingCount = records.filter((r) => r.status !== "synced").length;
+
+  useEffect(() => {
+    if (!recordsLoaded) return;
+
+    const wasAvailable = prevNetworkAvailableRef.current;
+    prevNetworkAvailableRef.current = isNetworkAvailable;
+
+    if (!isNetworkAvailable || !settings.autoSyncEnabled) {
+      clearRetryTimers();
+      return;
+    }
+
+    if (pendingCount === 0) {
+      clearRetryTimers();
+      retryAttemptsRef.current = 0;
+      return;
+    }
+
+    // If a retry countdown is already armed (from a 2G drop), don't immediately re-fire
+    if (syncInFlightRef.current || retryTimerRef.current) {
+      return;
+    }
+
+    // Notify when network transitions from offline -> online with queued items
+    if (wasAvailable === false) {
+      retryAttemptsRef.current = 0;
+      showToast(
+        `Network available — automatically syncing ${pendingCount} pending packet(s)...`,
+        "info"
+      );
+    }
+
+    const timer = setTimeout(() => {
+      runSyncFlush("auto");
+    }, wasAvailable === false ? 300 : 750);
+
+    return () => clearTimeout(timer);
+  }, [
+    recordsLoaded,
+    isNetworkAvailable,
+    settings.autoSyncEnabled,
+    pendingCount,
+    clearRetryTimers,
+    runSyncFlush,
+    showToast,
+  ]);
+
+  const handleEnableGsmAndSync = async () => {
+    updateSetting("gsmEnabled", true);
+    if (!browserOnline) {
+      showToast(
+        "GSM enabled, waiting for device network to reconnect...",
+        "info"
+      );
+      return;
+    }
+    showToast("GSM / Internet enabled — syncing pending packets...", "info");
+    await runSyncFlush("manual");
+  };
+
+  const handleDeleteRecord = async (id: string) => {
+    await deleteRecord(id);
+    await refreshRecords();
+    showToast("Triage record removed from local storage.", "info");
+  };
+
+  const handleViewExistingResult = (record: TriageRecord, fromTab: NavTab) => {
+    setActiveResult(record);
+    setResultIsSaved(true);
+    setResultReturnTab(fromTab);
+  };
+
+  const handleAutoDeletePrune = async (windowVal: AutoDeleteWindow) => {
+    const removed = await pruneExpiredSyncedRecords(windowVal);
+    if (removed > 0) {
+      await refreshRecords();
+      showToast(`Auto-cleaned ${removed} expired synced record(s).`, "info");
     }
   };
 
-  // Copy SMS packet to clipboard
-  const copyToClipboard = () => {
-    if (compressedPacket) {
-      navigator.clipboard.writeText(compressedPacket);
-      setIsCopied(true);
-      setTimeout(() => setIsCopied(false), 2000);
-    }
-  };
-
-  // Calculate sizes for comparison
-  const originalJsonSize = inferenceResult
-    ? JSON.stringify({
-        patientId: inferenceResult.patientId,
-        label: inferenceResult.label,
-        confidence: inferenceResult.confidence,
-        boundingBox: inferenceResult.boundingBox,
-      }).length
-    : 0;
-
-  const compressionRatio = originalJsonSize > 0 
-    ? Math.round(((originalJsonSize - compressedPacket.length) / originalJsonSize) * 100)
-    : 0;
-
-  return (
-    <main className="flex-1 bg-slate-950 text-slate-100 font-sans p-6 md:p-12 flex flex-col gap-8">
-      {/* Title Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-900 pb-6">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs px-2.5 py-0.5 rounded-full font-mono flex items-center gap-1.5 shadow-[0_0_15px_rgba(16,185,129,0.05)]">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              {t("stableVersion")}
-            </span>
-            <span className="text-slate-600 text-xs">|</span>
-            <span className="text-slate-500 text-xs font-mono">{t("edgeAiArchitecture")}</span>
+  // Build exact Top Left Page Header matching all 6 reference screens
+  const renderPageHeaderLeft = () => {
+    if (activeResult) {
+      return (
+        <div className="flex items-center gap-3.5">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveResult(null);
+              setActiveTab(resultReturnTab);
+            }}
+            className="w-10 h-10 rounded-xl bg-white/80 dark:bg-[#0e1f30] hover:bg-white dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-[#13293f] dark:text-slate-100 shadow-xs transition cursor-pointer"
+            aria-label="Go back"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-[24px] font-extrabold text-[#0c2035] dark:text-white leading-tight tracking-tight">
+              {t("resultTitle")}
+            </h1>
+            <p className="text-[13.5px] text-[#455e77] dark:text-slate-400">
+              {t("resultSub")}
+            </p>
           </div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-white md:text-4xl bg-clip-text bg-gradient-to-r from-white via-slate-200 to-slate-400">
-            {t("title")}
+        </div>
+      );
+    }
+
+    if (activeTab === "home") {
+      return null;
+    }
+
+    const headerMap: Record<
+      Exclude<NavTab, "home">,
+      {
+        icon: React.ComponentType<{ className?: string }>;
+        title: string;
+        subtitle: string;
+      }
+    > = {
+      "new-triage": {
+        icon: PlusSquare,
+        title: t("newTriageTitle"),
+        subtitle: t("newTriageSub"),
+      },
+      queue: {
+        icon: RefreshCw,
+        title: t("queueTitle"),
+        subtitle: t("queueSub"),
+      },
+      history: {
+        icon: Clock,
+        title: t("historyTitle"),
+        subtitle: t("historySub"),
+      },
+      settings: {
+        icon: Settings,
+        title: t("settingsTitle"),
+        subtitle: t("settingsSub"),
+      },
+    };
+
+    const meta = headerMap[activeTab];
+    const Icon = meta.icon;
+
+    return (
+      <div className="flex items-center gap-3.5">
+        <div className="w-11 h-11 rounded-xl bg-white/95 dark:bg-[#0e1f30] border border-slate-200/70 dark:border-slate-700/80 shadow-[0_3px_12px_rgba(15,23,42,0.05)] flex items-center justify-center shrink-0">
+          <Icon className="w-5 h-5 text-[#0d8a80] dark:text-teal-400" />
+        </div>
+        <div>
+          <h1 className="text-[24px] font-extrabold text-[#0c2035] dark:text-white leading-tight tracking-tight">
+            {meta.title}
           </h1>
-          <p className="text-slate-400 text-sm mt-1">
-            {t("subtitle")}
+          <p className="text-[13.5px] text-[#455e77] dark:text-slate-400">
+            {meta.subtitle}
           </p>
         </div>
-
-        {/* Global Network/Model Status Indicators & Language Toggle */}
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Client-Side Multilingual Toggle Switch */}
-          <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-0.5 flex items-center shadow-md">
-            <button
-              onClick={() => setLocale("en")}
-              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all duration-200 flex items-center gap-1 ${
-                locale === "en"
-                  ? "bg-emerald-500 text-slate-950 shadow-[0_2px_8px_rgba(16,185,129,0.3)]"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Globe className="w-3 h-3" />
-              EN
-            </button>
-            <button
-              onClick={() => setLocale("ta")}
-              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all duration-200 flex items-center gap-1 ${
-                locale === "ta"
-                  ? "bg-emerald-500 text-slate-950 shadow-[0_2px_8px_rgba(16,185,129,0.3)]"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Globe className="w-3 h-3" />
-              தமிழ்
-            </button>
-          </div>
-
-          {/* Signal Indicator Toggle */}
-          <button
-            onClick={() => setIsOnline(!isOnline)}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all duration-200 ${
-              isOnline
-                ? "bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-800"
-                : "bg-red-500/10 border-red-500/20 text-red-400 hover:bg-red-500/20"
-            }`}
-            title="Click to toggle GSM cellular tower connection"
-          >
-            {isOnline ? (
-              <>
-                <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-emerald-400 font-semibold">{t("gsmLinkOnline")}</span>
-              </>
-            ) : (
-              <>
-                <WifiOff className="w-3.5 h-3.5 text-red-400" />
-                <span className="text-red-400 font-semibold">{t("gsmLinkOffline")}</span>
-              </>
-            )}
-          </button>
-
-          {/* Model Status Badge */}
-          <div className="bg-slate-900/60 border border-slate-800 px-3 py-1.5 rounded-lg flex items-center gap-2 text-xs text-slate-300 font-medium">
-            <Activity className="w-3.5 h-3.5 text-indigo-400" />
-            <span>{t("engine")} </span>
-            <span className="text-indigo-400 font-semibold">{modelType}</span>
-          </div>
-        </div>
       </div>
+    );
+  };
 
-      {/* Main Grid Layout */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
-        
-        {/* COLUMN 1: Upload & Patient Config (4 cols) */}
-        <div className="xl:col-span-4 flex flex-col gap-6">
-          <div className="bg-slate-900/40 backdrop-blur-md border border-slate-900 rounded-xl p-5 shadow-xl flex flex-col gap-4">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-              <Layers className="w-4 h-4 text-emerald-400" />
-              <h2 className="font-bold text-slate-200 text-sm tracking-wide uppercase">
-                {t("clinicSetup")}
-              </h2>
-            </div>
+  // Highlight "New Triage" in sidebar when viewing a freshly analyzed result
+  const sidebarActiveTab: NavTab = activeResult ? resultReturnTab : activeTab;
 
-            {/* Patient ID Input */}
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="patient-id" className="text-xs font-semibold text-slate-400">
-                {t("patientIdLabel")}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="patient-id"
-                  type="text"
-                  value={patientId}
-                  onChange={(e) => setPatientId(e.target.value.toUpperCase())}
-                  placeholder={t("patientIdPlaceholder")}
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 w-full focus:outline-none focus:border-emerald-500 font-mono tracking-wide"
-                />
-                <button
-                  onClick={() => setPatientId(generatePatientId())}
-                  className="bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 px-3 py-2 rounded-lg text-xs flex items-center justify-center transition"
-                  title={t("generateNewId")}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+  return (
+    <div className="min-h-screen flex bg-gradient-to-br from-[#f2f7fc] via-[#edf4fb] to-[#e7f1fa] dark:from-[#07131f] dark:via-[#081725] dark:to-[#0a1d2e] relative">
+      {/* Persistent Deep-Navy Sidebar with Rural Clinic Artwork */}
+      <AppSidebar
+        activeTab={sidebarActiveTab}
+        onSelectTab={handleSelectTab}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
 
-            {/* Drag & Drop File Upload */}
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-semibold text-slate-400">
-                {t("xrayUploadLabel")}
-              </label>
-              <div
-                onDragOver={handleDragOver}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                className={`border-2 border-dashed rounded-xl p-8 text-center flex flex-col items-center justify-center cursor-pointer transition-all duration-300 ${
-                  selectedImage
-                    ? "border-emerald-500/50 bg-emerald-500/[0.02]"
-                    : "border-slate-800 hover:border-slate-700 bg-slate-950 hover:bg-slate-900/30"
-                }`}
-              >
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileChange}
-                  accept="image/*"
-                  className="hidden"
-                />
-                <Upload className={`w-8 h-8 mb-3 transition-colors ${selectedImage ? "text-emerald-400" : "text-slate-500"}`} />
-                <p className="text-xs text-slate-300 font-medium mb-1">
-                  {t("dragDropText")}
-                </p>
-                <p className="text-[10px] text-slate-500">
-                  {t("fileLimitText")}
-                </p>
-              </div>
-            </div>
+      {/* Flowing Layered Blue Waves at Bottom of Main Viewport */}
+      <BottomWavesBackdrop />
 
-            {/* Preset Samples */}
-            <div className="flex flex-col gap-2 pt-2">
-              <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                {t("demoXraysLabel")}
-              </span>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={() => loadSample("normal")}
-                  className="bg-slate-950 hover:bg-slate-900 border border-slate-850 hover:border-slate-700 text-slate-300 text-xs py-2 px-3 rounded-lg font-medium transition flex items-center justify-center gap-1.5"
-                >
-                  <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                  {t("normalChest")}
-                </button>
-                <button
-                  onClick={() => loadSample("pneumonia")}
-                  className="bg-slate-950 hover:bg-slate-900 border border-slate-850 hover:border-slate-700 text-slate-300 text-xs py-2 px-3 rounded-lg font-medium transition flex items-center justify-center gap-1.5"
-                >
-                  <span className="w-2 h-2 rounded-full bg-red-500"></span>
-                  {t("pneumoniaChest")}
-                </button>
-              </div>
-            </div>
-          </div>
+      {/* Main Content Workspace */}
+      <main className="flex-1 md:ml-[228px] relative z-10 min-h-screen px-5 sm:px-8 lg:px-10 pt-6 pb-16 overflow-x-hidden">
+        <TopStatusBar
+          leftContent={renderPageHeaderLeft()}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          browserOnline={browserOnline}
+          isAutoSyncing={isSyncingAll}
+        />
 
-          {/* Infrastructure Notes */}
-          <div className="bg-slate-900/20 border border-slate-900/60 rounded-xl p-4 text-xs text-slate-400 flex gap-3 leading-relaxed">
-            <Info className="w-5 h-5 text-indigo-400 shrink-0" />
-            <div className="flex flex-col gap-1">
-              <span className="font-semibold text-slate-300">{t("rationaleTitle")}</span>
-              <p>{t("rationaleBody")}</p>
-            </div>
-          </div>
+        {/* Active Screen */}
+        {activeResult ? (
+          <TriageResultView
+            record={activeResult}
+            isAlreadySaved={resultIsSaved}
+            onAnalyzeAnother={handleAnalyzeAnother}
+            onSaveAndQueue={handleSaveAndQueue}
+          />
+        ) : activeTab === "home" ? (
+          <HomeView
+            onStartNewTriage={() => setActiveTab("new-triage")}
+            onViewHistory={() => setActiveTab("history")}
+          />
+        ) : activeTab === "new-triage" ? (
+          <NewTriageView
+            draft={draft}
+            onChangeDraft={setDraft}
+            onRunAnalysis={handleRunAnalysis}
+            isAnalyzing={isAnalyzing}
+            errorMessage={analysisError}
+          />
+        ) : activeTab === "queue" ? (
+          <QueueSyncView
+            records={records}
+            isSyncingAll={isSyncingAll}
+            gsmEnabled={settings.gsmEnabled}
+            browserOnline={browserOnline}
+            autoSyncEnabled={settings.autoSyncEnabled}
+            nextRetryInSec={nextRetryInSec}
+            onSyncAll={handleSyncAll}
+            onSyncSingle={handleSyncSingle}
+            onViewResult={(rec) => handleViewExistingResult(rec, "queue")}
+            onInspectPacket={setInspectedRecord}
+            onDeleteRecord={handleDeleteRecord}
+            onEnableGsmAndSync={handleEnableGsmAndSync}
+          />
+        ) : activeTab === "history" ? (
+          <HistoryView
+            records={records}
+            onViewResult={(rec) => handleViewExistingResult(rec, "history")}
+            onInspectPacket={setInspectedRecord}
+            onSyncSingle={handleSyncSingle}
+            onDeleteRecord={handleDeleteRecord}
+          />
+        ) : (
+          <SettingsView
+            pwaStatus={pwaStatus}
+            onRunAutoDeletePrune={handleAutoDeletePrune}
+          />
+        )}
+      </main>
+
+      {/* SMS Packet & Telemetry Inspector Modal */}
+      <PacketInspectorModal
+        record={inspectedRecord}
+        onClose={() => setInspectedRecord(null)}
+        onSyncSingle={handleSyncSingle}
+      />
+
+      {/* Floating Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 bg-[#0b1c2c] text-white px-4 py-3 rounded-xl shadow-2xl border border-teal-500/30 text-[13.5px] font-medium animate-in fade-in">
+          {toast.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 text-[#2dd4bf] shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
-
-        {/* COLUMN 2: Medical Viewer & Diagnostic Output (4 cols) */}
-        <div className="xl:col-span-4 flex flex-col gap-6">
-          <div className="bg-slate-900/40 backdrop-blur-md border border-slate-900 rounded-xl p-5 shadow-xl flex flex-col gap-5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-emerald-400" />
-                <h2 className="font-bold text-slate-200 text-sm tracking-wide uppercase">
-                  {t("viewportTitle")}
-                </h2>
-              </div>
-            </div>
-
-            {/* Medical Viewer Area */}
-            <div className="relative aspect-square w-full rounded-xl bg-black border border-slate-900 overflow-hidden flex items-center justify-center shadow-inner group">
-              {selectedImage ? (
-                <>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={selectedImage}
-                    alt="Patient Chest X-Ray"
-                    className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.02]"
-                  />
-                  {/* Anomaly Bounding Box Overlay */}
-                  {inferenceResult?.label === "Pneumonia" && inferenceResult.boundingBox && (
-                    <div
-                      className="absolute border-2 border-red-500 bg-red-500/20 shadow-[0_0_15px_rgba(239,68,68,0.4)] animate-pulse rounded-sm transition-all duration-300"
-                      style={{
-                        top: `${inferenceResult.boundingBox.ymin}%`,
-                        left: `${inferenceResult.boundingBox.xmin}%`,
-                        width: `${inferenceResult.boundingBox.xmax - inferenceResult.boundingBox.xmin}%`,
-                        height: `${inferenceResult.boundingBox.ymax - inferenceResult.boundingBox.ymin}%`,
-                      }}
-                    >
-                      <span className="absolute -top-6 -left-0.5 bg-red-500 text-white font-mono text-[9px] font-bold px-1.5 py-0.5 rounded-t-sm uppercase tracking-wider flex items-center gap-1 shadow-md">
-                        <AlertTriangle className="w-2.5 h-2.5" />
-                        {t("anomalyInfiltrate")} {Math.round(inferenceResult.confidence * 100)}%
-                      </span>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="text-slate-600 text-xs flex flex-col items-center gap-2 p-6">
-                  <Layers className="w-10 h-10 text-slate-800" />
-                  <span>{t("noImageLoaded")}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Run Button */}
-            {selectedImage && !inferenceResult && (
-              <button
-                onClick={triggerInference}
-                disabled={isInferenceRunning}
-                className="w-full bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-800 disabled:text-indigo-300 text-white font-bold py-3 rounded-lg text-xs flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 transition cursor-pointer"
-              >
-                {isInferenceRunning ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{t("runningTransformer")}</span>
-                  </>
-                ) : (
-                  <>
-                    <Activity className="w-4 h-4" />
-                    <span>{t("runClassifier")}</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {/* Diagnosis Result Output */}
-            {inferenceResult && (
-              <div className="flex flex-col gap-4">
-                {/* Metrics Badges */}
-                <div className="grid grid-cols-2 gap-3 text-center">
-                  <div className="bg-slate-950 border border-slate-850 rounded-xl p-3 flex flex-col items-center justify-center relative">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                      {t("diagnosisClassification")}
-                    </span>
-                    <span
-                      className={`text-base font-extrabold mt-1 tracking-wide uppercase ${
-                        inferenceResult.label === "Pneumonia" ? "text-rose-400" : "text-emerald-400"
-                      }`}
-                    >
-                      {inferenceResult.label === "Pneumonia" ? t("labelPneumonia") : t("labelNormal")}
-                    </span>
-                  </div>
-                  <div className="bg-slate-950 border border-slate-850 rounded-xl p-3 flex flex-col items-center justify-center">
-                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                      {t("confidenceScore")}
-                    </span>
-                    <span className="text-base font-extrabold mt-1 text-slate-200">
-                      {Math.round(inferenceResult.confidence * 1000) / 10}%
-                    </span>
-                  </div>
-                </div>
-
-                <div className="bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs flex justify-between items-center font-mono">
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-500">{t("inferenceLatency")}</span>
-                    <span className="text-indigo-400 font-bold">{inferenceTime} ms</span>
-                  </div>
-                  {/* Manual TTS Announcement Button */}
-                  <button
-                    onClick={() => speakTriageResult(inferenceResult)}
-                    className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:bg-slate-800 text-indigo-400 hover:text-indigo-300 transition"
-                    title="Play Text-to-Speech audio announcement"
-                  >
-                    <Volume2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* Reset Trigger */}
-                <button
-                  onClick={triggerInference}
-                  className="w-full bg-slate-900 border border-slate-800 hover:bg-slate-850 text-slate-300 py-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  {t("reevaluateScan")}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* COLUMN 3: SMS Compression & GSM Routing & Offline Queue (4 cols) */}
-        <div className="xl:col-span-4 flex flex-col gap-6">
-          
-          {/* Compression Card */}
-          <div className="bg-slate-900/40 backdrop-blur-md border border-slate-900 rounded-xl p-5 shadow-xl flex flex-col gap-4">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-              <TrendingDown className="w-4 h-4 text-emerald-400" />
-              <h2 className="font-bold text-slate-200 text-sm tracking-wide uppercase">
-                {t("compressionTitle")}
-              </h2>
-            </div>
-
-            {inferenceResult && compressedPacket ? (
-              <div className="flex flex-col gap-4">
-                {/* Raw SMS Output */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-semibold text-slate-400">
-                    {t("compressedGsmPacket")}
-                  </span>
-                  <div className="relative">
-                    <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 pr-12 text-xs font-mono text-emerald-400 break-all select-all leading-normal tracking-wide">
-                      {compressedPacket}
-                    </div>
-                    <button
-                      onClick={copyToClipboard}
-                      className="absolute right-2 top-2 p-1.5 rounded-md bg-slate-900 border border-slate-850 hover:bg-slate-800 hover:text-white transition text-slate-400"
-                      title={t("copyPacket")}
-                    >
-                      {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Compression Metrics */}
-                <div className="grid grid-cols-3 gap-2 bg-slate-950/70 border border-slate-850 rounded-xl p-3.5 text-center">
-                  <div className="flex flex-col">
-                    <span className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">{t("jsonSize")}</span>
-                    <span className="text-sm font-bold text-slate-400 font-mono mt-0.5">{originalJsonSize} B</span>
-                  </div>
-                  <div className="flex flex-col border-x border-slate-900">
-                    <span className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">{t("smsSize")}</span>
-                    <span className="text-sm font-bold text-emerald-400 font-mono mt-0.5">{compressedPacket.length} B</span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-[9px] text-slate-500 uppercase font-bold tracking-wider">{t("reduction")}</span>
-                    <span className="text-sm font-bold text-indigo-400 font-mono mt-0.5">-{compressionRatio}%</span>
-                  </div>
-                </div>
-
-                {/* Packet Byte Bar */}
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>{t("smsLimitProgress")}</span>
-                    <span className={compressedPacket.length > 140 ? "text-red-400 font-bold" : "text-emerald-400 font-bold"}>
-                      {compressedPacket.length} / 140 Bytes
-                    </span>
-                  </div>
-                  <div className="w-full bg-slate-950 border border-slate-900 h-2.5 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-500 rounded-full ${
-                        compressedPacket.length > 140 ? "bg-red-500" : "bg-gradient-to-r from-emerald-500 to-teal-400"
-                      }`}
-                      style={{ width: `${Math.min(100, (compressedPacket.length / 140) * 100)}%` }}
-                    ></div>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="text-slate-600 text-xs py-4 text-center">
-                {t("compressionAwaiting")}
-              </div>
-            )}
-          </div>
-
-          {/* Network Transmission Card */}
-          <div className="bg-slate-900/40 backdrop-blur-md border border-slate-900 rounded-xl p-5 shadow-xl flex flex-col gap-4">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-              <Signal className="w-4 h-4 text-emerald-400" />
-              <h2 className="font-bold text-slate-200 text-sm tracking-wide uppercase">
-                {t("cellularTransmissionTitle")}
-              </h2>
-            </div>
-
-            {compressedPacket ? (
-              <div className="flex flex-col gap-4">
-                <button
-                  onClick={handleTransmit}
-                  disabled={isTransmitting}
-                  className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-800 disabled:text-emerald-300 text-white font-bold py-3 rounded-lg text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition cursor-pointer"
-                >
-                  {isTransmitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{t("transmittingButton")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span>{t("transmitButton")}</span>
-                    </>
-                  )}
-                </button>
-
-                {/* Transmission Status Badge */}
-                {transmissionSuccess !== null && (
-                  <div
-                    className={`flex items-center gap-2.5 p-3 rounded-xl border text-xs leading-relaxed ${
-                      transmissionSuccess
-                        ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
-                        : "bg-red-500/10 border-red-500/20 text-red-400"
-                    }`}
-                  >
-                    {transmissionSuccess ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                        <div>
-                          <p className="font-bold">{t("transmissionConfirmed")}</p>
-                          <p className="text-[10px] text-emerald-500 font-mono mt-0.5">Uplink verified. ID: {serverMessageId}</p>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
-                        <div>
-                          <p className="font-bold">{t("transmissionFailed")}</p>
-                          <p className="text-[10px] text-red-500 mt-0.5">
-                            {!(isOnline && (typeof navigator !== "undefined" ? navigator.onLine : true))
-                              ? t("transmissionQueued")
-                              : t("transmissionTimeout")}
-                          </p>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
-                {/* Simulated GSM Console logs */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
-                    {t("terminalLogs")}
-                  </span>
-                  <div
-                    ref={logContainerRef}
-                    className="bg-slate-950 border border-slate-900 rounded-lg p-3 h-32 overflow-y-auto text-[10px] font-mono text-slate-400 flex flex-col gap-1 select-text scrollbar-thin"
-                  >
-                    {transmissionLogs.length > 0 ? (
-                      transmissionLogs.map((log, index) => (
-                        <div key={index} className="leading-normal flex gap-1.5">
-                          <span className="text-slate-600 shrink-0">&gt;</span>
-                          <span
-                            className={
-                              log.includes("succeeded") || log.includes("DELIVERED") || log.includes("succeed")
-                                ? "text-emerald-400"
-                                : log.includes("failed") || log.includes("Error:")
-                                ? "text-red-400"
-                                : log.includes("Waiting") || log.includes("Attempt") || log.includes("Queued")
-                                ? "text-indigo-400"
-                                : "text-slate-400"
-                            }
-                          >
-                            {log}
-                          </span>
-                        </div>
-                      ))
-                    ) : (
-                      <span className="text-slate-700 italic">{t("terminalAwaiting")}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="text-slate-600 text-xs py-4 text-center">
-                {t("transmissionAwaiting")}
-              </div>
-            )}
-          </div>
-
-          {/* Store & Forward IndexedDB Offline Queue Panel */}
-          <div className="bg-slate-900/40 backdrop-blur-md border border-slate-900 rounded-xl p-5 shadow-xl flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <Database className="w-4 h-4 text-emerald-400" />
-                <h2 className="font-bold text-slate-200 text-sm tracking-wide uppercase">
-                  {t("offlineQueueTitle")}
-                </h2>
-              </div>
-              {offlineQueue.length > 0 && (
-                <button
-                  onClick={async () => {
-                    await clearQueue();
-                    setOfflineQueue([]);
-                  }}
-                  className="text-slate-500 hover:text-rose-400 transition p-1 rounded hover:bg-slate-950/50"
-                  title="Clear Queue"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            {offlineQueue.length > 0 ? (
-              <div className="flex flex-col gap-3">
-                <div className="flex justify-between items-center text-xs text-slate-400">
-                  <span>{t("pendingItems")}:</span>
-                  <span className="bg-emerald-500/10 text-emerald-400 px-2 py-0.5 rounded-full font-mono font-bold text-[10px]">
-                    {offlineQueue.length}
-                  </span>
-                </div>
-                <div className="flex flex-col gap-2 max-h-48 overflow-y-auto scrollbar-thin">
-                  {offlineQueue.map((item) => (
-                    <div
-                      key={item.id}
-                      className="bg-slate-950/85 border border-slate-900 rounded-lg p-2.5 flex items-center justify-between text-xs transition duration-200 hover:border-slate-800"
-                    >
-                      <div className="flex flex-col gap-0.5">
-                        <span className="font-mono text-slate-200 font-semibold">{item.patientId}</span>
-                        <span className="text-[9px] text-slate-500 font-mono">
-                          {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {item.status === "transmitting" ? (
-                          <span className="text-[9px] text-indigo-400 font-medium animate-pulse flex items-center gap-1 bg-indigo-500/10 px-2 py-0.5 rounded">
-                            <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-                            {t("sending")}
-                          </span>
-                        ) : item.status === "failed" ? (
-                          <span className="text-[9px] text-rose-400 font-medium flex items-center gap-1 bg-rose-500/10 px-2 py-0.5 rounded" title={`Failed: ${item.attempts} attempts`}>
-                            <AlertTriangle className="w-2.5 h-2.5 text-rose-400" />
-                            {item.attempts} retries
-                          </span>
-                        ) : (
-                          <span className="text-[9px] text-slate-400 font-medium bg-slate-800 px-2 py-0.5 rounded">
-                            {t("queued")}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="text-slate-600 text-xs py-4 text-center">
-                {t("emptyQueue")}
-              </div>
-            )}
-          </div>
-
-        </div>
-
-      </div>
-    </main>
+      )}
+    </div>
   );
 }
